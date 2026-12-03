@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PulseCheck — Live Workshop Feedback</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <a class="brand" href="/">
+        <span class="brand-dot" aria-hidden="true"></span>
+        PulseCheck
+      </a>
+    </header>
+
+    <section class="hero">
+      <h1>Is the room following?</h1>
+      <p>
+        Anonymous, zero-friction workshop feedback. Attendees tap <strong>"I'm lost"</strong> or
+        <strong>"Got it"</strong> from their phones, and speakers see a live 2-minute confusion meter plus instant polls.
+      </p>
+    </section>
+
+    <div class="grid-2">
+      <article class="card">
+        <h2 style="margin-top: 0;">I'm a Speaker</h2>
+        <p class="muted">
+          Launch a workshop session, display your join code on the projector, monitor the rolling 2-minute meter, and run live polls.
+        </p>
+        <button id="start-speaker-btn" class="btn btn-primary" style="width: 100%; margin-top: 12px;">
+          Start Speaker Session
+        </button>
+        <div id="speaker-error" class="error-banner hidden" role="alert"></div>
+      </article>
+
+      <article class="card">
+        <h2 style="margin-top: 0;">I'm an Attendee</h2>
+        <p class="muted">
+          Enter the 5-character code on the speaker's screen to share anonymous feedback and vote in polls.
+        </p>
+        <form id="join-form">
+          <label class="field-label" for="join-code-input">Session Join Code</label>
+          <input
+            id="join-code-input"
+            class="input code-input"
+            type="text"
+            maxlength="6"
+            autocomplete="off"
+            placeholder="ABCDE"
+            required
+          />
+          <button type="submit" class="btn btn-secondary" style="width: 100%; margin-top: 12px;">
+            Join Session
+          </button>
+        </form>
+        <div id="join-error" class="error-banner hidden" role="alert"></div>
+      </article>
+    </div>
+  </div>
+
+  <script>
+    const startSpeakerBtn = document.getElementById('start-speaker-btn');
+    const speakerErrorEl = document.getElementById('speaker-error');
+    const joinForm = document.getElementById('join-form');
+    const joinCodeInput = document.getElementById('join-code-input');
+    const joinErrorEl = document.getElementById('join-error');
+
+    startSpeakerBtn.addEventListener('click', async () => {
+      speakerErrorEl.classList.add('hidden');
+      startSpeakerBtn.disabled = true;
+      startSpeakerBtn.textContent = 'Creating session...';
+
+      try {
+        const res = await fetch('/api/sessions', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Could not create session.');
+        }
+
+        localStorage.setItem('pulsecheck_host_session', JSON.stringify({
+          code: data.code,
+          hostToken: data.hostToken
+        }));
+        window.location.href = '/speaker.html?code=' + encodeURIComponent(data.code);
+      } catch (err) {
+        speakerErrorEl.textContent = err.message || 'Network error while creating session.';
+        speakerErrorEl.classList.remove('hidden');
+        startSpeakerBtn.disabled = false;
+        startSpeakerBtn.textContent = 'Start Speaker Session';
+      }
+    });
+
+    joinForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      joinErrorEl.classList.add('hidden');
+      const code = joinCodeInput.value.trim().toUpperCase();
+      if (!code) {
+        joinErrorEl.textContent = 'Please enter a session join code.';
+        joinErrorEl.classList.remove('hidden');
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/sessions/' + encodeURIComponent(code));
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Session not found.');
+        }
+        window.location.href = '/attendee.html?code=' + encodeURIComponent(data.code);
+      } catch (err) {
+        joinErrorEl.textContent = err.message || 'Could not join session.';
+        joinErrorEl.classList.remove('hidden');
+      }
+    });
+  </script>
+</body>
+</html>

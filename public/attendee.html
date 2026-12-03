@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PulseCheck — Attendee</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="container-narrow">
+    <header class="topbar">
+      <a class="brand" href="/">
+        <span class="brand-dot" aria-hidden="true"></span>
+        PulseCheck
+      </a>
+      <button id="switch-session-btn" class="btn btn-secondary btn-sm hidden" type="button">
+        Switch Session
+      </button>
+    </header>
+
+    <!-- Join Screen -->
+    <section id="join-card" class="card">
+      <h1 style="margin-top: 0; font-size: 1.75rem;">Join Workshop</h1>
+      <p class="muted" style="margin-top: -6px;">
+        Enter the code shown on the speaker's screen. Your responses are completely anonymous.
+      </p>
+      <form id="join-form">
+        <label class="field-label" for="code-input">Join Code</label>
+        <input
+          id="code-input"
+          class="input code-input"
+          type="text"
+          maxlength="6"
+          autocomplete="off"
+          placeholder="ABCDE"
+          required
+        />
+        <button id="join-submit-btn" type="submit" class="btn btn-primary" style="width: 100%; margin-top: 14px;">
+          Join Session
+        </button>
+      </form>
+      <div id="join-error" class="error-banner hidden" role="alert"></div>
+    </section>
+
+    <!-- Active Session Screen -->
+    <div id="session-view" class="hidden">
+      <section class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+          <div>
+            <div class="muted" style="font-size: 0.85rem;">Connected to session</div>
+            <div id="active-code-label" style="font-size: 1.5rem; font-weight: 900; letter-spacing: 0.14em; font-family: ui-monospace, monospace;">-----</div>
+          </div>
+          <span class="muted" style="font-size: 0.85rem;">Anonymous</span>
+        </div>
+
+        <div class="signal-buttons">
+          <button id="btn-lost" type="button" class="signal-btn signal-lost">
+            <span>I'm lost</span>
+            <small>Slow down or clarify</small>
+          </button>
+          <button id="btn-got-it" type="button" class="signal-btn signal-got-it">
+            <span>Got it</span>
+            <small>Following along</small>
+          </button>
+        </div>
+
+        <div id="signal-status" class="status-banner hidden" role="status"></div>
+        <div id="signal-error" class="error-banner hidden" role="alert"></div>
+      </section>
+
+      <section id="poll-card" class="card hidden" style="margin-top: 18px;">
+        <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 10px;">
+          <span class="muted" style="font-size: 0.85rem; font-weight: 700; text-transform: uppercase;">Live Poll</span>
+          <span id="poll-votes-badge" class="muted" style="font-size: 0.85rem;"></span>
+        </div>
+        <h2 id="poll-question-text" style="margin: 8px 0 14px; font-size: 1.25rem;"></h2>
+        <div id="poll-options-container"></div>
+        <div id="poll-vote-status" class="status-banner hidden" role="status"></div>
+        <div id="poll-vote-error" class="error-banner hidden" role="alert"></div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const CLIENT_ID_KEY = 'pulsecheck_client_id';
+    const VOTE_MAP_KEY = 'pulsecheck_votes';
+    const POLL_INTERVAL_MS = 2000;
+
+    function getOrCreateClientId() {
+      let id = localStorage.getItem(CLIENT_ID_KEY);
+      if (!id) {
+        if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+          id = window.crypto.randomUUID();
+        } else {
+          id = 'c-' + Math.random().toString(36).slice(2) + '-' + Date.now();
+        }
+        localStorage.setItem(CLIENT_ID_KEY, id);
+      }
+      return id;
+    }
+
+    function getSavedVotes() {
+      try {
+        return JSON.parse(localStorage.getItem(VOTE_MAP_KEY) || '{}');
+      } catch {
+        return {};
+      }
+    }
+
+    function saveVoteChoice(pollId, optionIndex) {
+      const votes = getSavedVotes();
+      votes[String(pollId)] = optionIndex;
+      localStorage.setItem(VOTE_MAP_KEY, JSON.stringify(votes));
+    }
+
+    const clientId = getOrCreateClientId();
+    let currentCode = null;
+    let pollTimer = null;
+    let lastRenderedPollSignature = '';
+
+    const joinCard = document.getElementById('join-card');
+    const sessionView = document.getElementById('session-view');
+    const switchSessionBtn = document.getElementById('switch-session-btn');
+    const joinForm = document.getElementById('join-form');
+    const codeInput = document.getElementById('code-input');
+    const joinSubmitBtn = document.getElementById('join-submit-btn');
+    const joinErrorEl = document.getElementById('join-error');
+
+    const activeCodeLabel = document.getElementById('active-code-label');
+    const btnLost = document.getElementById('btn-lost');
+    const btnGotIt = document.getElementById('btn-got-it');
+    const signalStatusEl = document.getElementById('signal-status');
+    const signalErrorEl = document.getElementById('signal-error');
+
+    const pollCard = document.getElementById('poll-card');
+    const pollVotesBadge = document.getElementById('poll-votes-badge');
+    const pollQuestionText = document.getElementById('poll-question-text');
+    const pollOptionsContainer = document.getElementById('poll-options-container');
+    const pollVoteStatusEl = document.getElementById('poll-vote-status');
+    const pollVoteErrorEl = document.getElementById('poll-vote-error');
+
+    function escapeHtml(text) {
+      return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    async function joinSession(rawCode) {
+      joinErrorEl.classList.add('hidden');
+      const code = String(rawCode || '').trim().toUpperCase();
+      if (!code) {
+        joinErrorEl.textContent = 'Please enter a valid join code.';
+        joinErrorEl.classList.remove('hidden');
+        return;
+      }
+
+      joinSubmitBtn.disabled = true;
+      joinSubmitBtn.textContent = 'Joining...';
+
+      try {
+        const res = await fetch('/api/sessions/' + encodeURIComponent(code));
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Session not found.');
+        }
+
+        currentCode = data.code;
+        activeCodeLabel.textContent = currentCode;
+        joinCard.classList.add('hidden');
+        sessionView.classList.remove('hidden');
+        switchSessionBtn.classList.remove('hidden');
+        history.replaceState(null, '', '/attendee.html?code=' + encodeURIComponent(currentCode));
+
+        renderActivePoll(data.activePoll);
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(pollSessionState, POLL_INTERVAL_MS);
+      } catch (err) {
+        joinErrorEl.textContent = err.message || 'Could not join session.';
+        joinErrorEl.classList.remove('hidden');
+      } finally {
+        joinSubmitBtn.disabled = false;
+        joinSubmitBtn.textContent = 'Join Session';
+      }
+    }
+
+    async function sendSignal(type) {
+      if (!currentCode) return;
+      signalErrorEl.classList.add('hidden');
+
+      try {
+        const res = await fetch('/api/sessions/' + encodeURIComponent(currentCode) + '/signals', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clientId, type })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Could not send feedback.');
+        }
+
+        btnLost.classList.toggle('selected', type === 'lost');
+        btnGotIt.classList.toggle('selected', type === 'got_it');
+
+        const label = type === 'lost' ? "Sent! Marked as \"I'm lost\"" : 'Sent! Marked as "Got it"';
+        signalStatusEl.textContent = label + ' — active in the 2-minute meter.';
+        signalStatusEl.classList.remove('hidden');
+      } catch (err) {
+        signalErrorEl.textContent = err.message || 'Network error while sending signal.';
+        signalErrorEl.classList.remove('hidden');
+      }
+    }
+
+    function renderActivePoll(poll) {
+      if (!poll) {
+        pollCard.classList.add('hidden');
+        lastRenderedPollSignature = '';
+        return;
+      }
+
+      pollCard.classList.remove('hidden');
+      const savedVotes = getSavedVotes();
+      const myChoice = savedVotes[String(poll.id)];
+      const signature = JSON.stringify({
+        id: poll.id,
+        counts: poll.counts,
+        myChoice
+      });
+
+      if (signature === lastRenderedPollSignature) {
+        return;
+      }
+      lastRenderedPollSignature = signature;
+
+      pollQuestionText.textContent = poll.question;
+      pollVotesBadge.textContent = poll.total + (poll.total === 1 ? ' vote' : ' votes');
+
+      pollOptionsContainer.innerHTML = poll.options
+        .map((opt, idx) => {
+          const isVoted = myChoice === idx;
+          const count = poll.counts[idx] || 0;
+          return `
+            <button
+              type="button"
+              class="poll-option-btn ${isVoted ? 'voted' : ''}"
+              data-poll-id="${poll.id}"
+              data-option-index="${idx}"
+            >
+              <span>${escapeHtml(opt)}</span>
+              <span class="muted" style="font-size: 0.9rem;">${isVoted ? '✓ Your vote · ' : ''}${count}</span>
+            </button>
+          `;
+        })
+        .join('');
+
+      pollOptionsContainer.querySelectorAll('.poll-option-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const pollId = Number(btn.dataset.pollId);
+          const optionIndex = Number(btn.dataset.optionIndex);
+          castVote(pollId, optionIndex);
+        });
+      });
+    }
+
+    async function castVote(pollId, optionIndex) {
+      pollVoteErrorEl.classList.add('hidden');
+      try {
+        const res = await fetch('/api/polls/' + pollId + '/votes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clientId, optionIndex })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Could not submit vote.');
+        }
+
+        saveVoteChoice(pollId, optionIndex);
+        pollVoteStatusEl.textContent = 'Vote recorded! Tap another option anytime to change it.';
+        pollVoteStatusEl.classList.remove('hidden');
+        renderActivePoll(data.poll);
+      } catch (err) {
+        pollVoteErrorEl.textContent = err.message || 'Network error while voting.';
+        pollVoteErrorEl.classList.remove('hidden');
+      }
+    }
+
+    async function pollSessionState() {
+      if (!currentCode) return;
+      try {
+        const res = await fetch('/api/sessions/' + encodeURIComponent(currentCode));
+        if (!res.ok) return;
+        const data = await res.json();
+        renderActivePoll(data.activePoll);
+      } catch {
+        // Silent retry on next 2s interval
+      }
+    }
+
+    joinForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      joinSession(codeInput.value);
+    });
+
+    btnLost.addEventListener('click', () => sendSignal('lost'));
+    btnGotIt.addEventListener('click', () => sendSignal('got_it'));
+
+    switchSessionBtn.addEventListener('click', () => {
+      if (pollTimer) clearInterval(pollTimer);
+      currentCode = null;
+      lastRenderedPollSignature = '';
+      sessionView.classList.add('hidden');
+      switchSessionBtn.classList.add('hidden');
+      joinCard.classList.remove('hidden');
+      signalStatusEl.classList.add('hidden');
+      signalErrorEl.classList.add('hidden');
+      pollVoteStatusEl.classList.add('hidden');
+      pollVoteErrorEl.classList.add('hidden');
+      codeInput.value = '';
+      history.replaceState(null, '', '/attendee.html');
+    });
+
+    // Auto-fill and join if ?code= is present in the URL
+    const params = new URLSearchParams(window.location.search);
+    const initialCode = (params.get('code') || '').trim().toUpperCase();
+    if (initialCode) {
+      codeInput.value = initialCode;
+      joinSession(initialCode);
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PulseCheck — Speaker Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <a class="brand" href="/">
+        <span class="brand-dot" aria-hidden="true"></span>
+        PulseCheck <span class="muted" style="font-weight: 500; font-size: 0.95rem;">Speaker</span>
+      </a>
+      <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+        <button id="copy-link-btn" class="btn btn-secondary btn-sm" type="button">Copy Attendee Link</button>
+        <button id="new-session-btn" class="btn btn-primary btn-sm" type="button">New Session</button>
+      </div>
+    </header>
+
+    <div id="global-error" class="error-banner hidden" role="alert"></div>
+    <div id="global-status" class="status-banner hidden" role="status"></div>
+
+    <section class="card join-banner">
+      <div>
+        <div class="join-meta">Attendees join at <strong id="attendee-url-text">...</strong> with code:</div>
+        <div id="join-code" class="join-code-display">-----</div>
+      </div>
+      <div style="text-align: right;">
+        <a id="open-attendee-link" class="btn btn-secondary" href="/attendee.html" target="_blank" rel="noopener">
+          Open Attendee View ↗
+        </a>
+      </div>
+    </section>
+
+    <div class="speaker-grid">
+      <!-- Left: Live Confusion Meter + Live Poll Results -->
+      <div style="display: flex; flex-direction: column; gap: 20px;">
+        <section id="meter-card" class="card meter-card level-green">
+          <div class="meter-header">
+            <div>
+              <h2 style="margin: 0;">Live Confusion Meter</h2>
+              <div class="muted" style="font-size: 0.95rem;">
+                Rolling window: last <span id="window-seconds">120</span> seconds (1 vote per attendee)
+              </div>
+            </div>
+            <span id="meter-badge" class="meter-badge">Room Following</span>
+          </div>
+
+          <div style="display: flex; align-items: baseline; gap: 14px; margin-top: 18px;">
+            <div id="meter-percent" class="meter-percent">0%</div>
+            <div class="muted" style="font-size: 1.2rem; font-weight: 600;">lost right now</div>
+          </div>
+
+          <div class="meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="meter-progressbar">
+            <div id="meter-fill" class="meter-fill" style="width: 0%;"></div>
+          </div>
+
+          <div id="meter-empty" class="status-banner" style="margin-top: 8px;">
+            No signals in the last 2 minutes
+          </div>
+
+          <div class="meter-stats">
+            <div class="stat-box">
+              <div id="stat-lost" class="stat-value">0</div>
+              <div class="stat-label">I'm lost</div>
+            </div>
+            <div class="stat-box">
+              <div id="stat-got-it" class="stat-value">0</div>
+              <div class="stat-label">Got it</div>
+            </div>
+            <div class="stat-box">
+              <div id="stat-total" class="stat-value">0</div>
+              <div class="stat-label">Active attendees</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 12px;">
+            <h2 style="margin: 0;">Live Poll Results</h2>
+            <span id="poll-total-label" class="muted">No active poll</span>
+          </div>
+          <div id="active-poll-container" style="margin-top: 14px;">
+            <p class="muted" style="margin: 0;">Create a quick poll on the right to see live responses.</p>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right: Quick Poll Builder -->
+      <section class="card">
+        <h2 style="margin-top: 0;">Quick Poll</h2>
+        <p class="muted" style="margin-top: -6px; font-size: 0.95rem;">
+          Ask 2–6 choices. Launching a new poll updates every attendee's screen automatically.
+        </p>
+
+        <form id="poll-form">
+          <label class="field-label" for="poll-question">Question</label>
+          <input
+            id="poll-question"
+            class="input"
+            type="text"
+            maxlength="300"
+            placeholder="e.g., Should we spend 5 more minutes on async/await?"
+            required
+          />
+
+          <div style="margin-top: 16px;">
+            <label class="field-label">Options (2 to 6)</label>
+            <div id="poll-options-list"></div>
+            <button id="add-option-btn" type="button" class="btn btn-secondary btn-sm" style="margin-top: 4px;">
+              + Add Option
+            </button>
+          </div>
+
+          <button id="launch-poll-btn" type="submit" class="btn btn-primary" style="width: 100%; margin-top: 18px;">
+            Launch Poll
+          </button>
+          <div id="poll-error" class="error-banner hidden" role="alert"></div>
+        </form>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = 'pulsecheck_host_session';
+    const POLL_INTERVAL_MS = 2000;
+
+    let sessionCode = null;
+    let hostToken = null;
+    let activePollId = null;
+    let pollTimer = null;
+
+    const joinCodeEl = document.getElementById('join-code');
+    const attendeeUrlTextEl = document.getElementById('attendee-url-text');
+    const openAttendeeLink = document.getElementById('open-attendee-link');
+    const copyLinkBtn = document.getElementById('copy-link-btn');
+    const newSessionBtn = document.getElementById('new-session-btn');
+    const globalErrorEl = document.getElementById('global-error');
+    const globalStatusEl = document.getElementById('global-status');
+
+    const meterCard = document.getElementById('meter-card');
+    const meterBadge = document.getElementById('meter-badge');
+    const meterPercentEl = document.getElementById('meter-percent');
+    const meterFillEl = document.getElementById('meter-fill');
+    const meterProgressbar = document.getElementById('meter-progressbar');
+    const meterEmptyEl = document.getElementById('meter-empty');
+    const windowSecondsEl = document.getElementById('window-seconds');
+    const statLostEl = document.getElementById('stat-lost');
+    const statGotItEl = document.getElementById('stat-got-it');
+    const statTotalEl = document.getElementById('stat-total');
+
+    const pollForm = document.getElementById('poll-form');
+    const pollQuestionInput = document.getElementById('poll-question');
+    const pollOptionsList = document.getElementById('poll-options-list');
+    const addOptionBtn = document.getElementById('add-option-btn');
+    const launchPollBtn = document.getElementById('launch-poll-btn');
+    const pollErrorEl = document.getElementById('poll-error');
+    const pollTotalLabel = document.getElementById('poll-total-label');
+    const activePollContainer = document.getElementById('active-poll-container');
+
+    function escapeHtml(text) {
+      return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function showGlobalError(msg) {
+      globalErrorEl.textContent = msg;
+      globalErrorEl.classList.remove('hidden');
+    }
+
+    function clearGlobalError() {
+      globalErrorEl.classList.add('hidden');
+    }
+
+    function showTemporaryStatus(msg) {
+      globalStatusEl.textContent = msg;
+      globalStatusEl.classList.remove('hidden');
+      setTimeout(() => globalStatusEl.classList.add('hidden'), 2500);
+    }
+
+    function renderOptionInputs(defaults = ['Yes, please', 'No, move on']) {
+      pollOptionsList.innerHTML = '';
+      defaults.forEach((val) => addOptionRow(val));
+    }
+
+    function addOptionRow(initialValue = '') {
+      const count = pollOptionsList.querySelectorAll('.option-row').length;
+      if (count >= 6) return;
+
+      const row = document.createElement('div');
+      row.className = 'option-row';
+
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'input poll-option-input';
+      input.maxLength = 120;
+      input.placeholder = 'Option ' + (count + 1);
+      input.value = initialValue;
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'btn btn-secondary btn-sm';
+      removeBtn.textContent = '×';
+      removeBtn.title = 'Remove option';
+      removeBtn.addEventListener('click', () => {
+        if (pollOptionsList.querySelectorAll('.option-row').length > 2) {
+          row.remove();
+          updateOptionButtons();
+        }
+      });
+
+      row.appendChild(input);
+      row.appendChild(removeBtn);
+      pollOptionsList.appendChild(row);
+      updateOptionButtons();
+    }
+
+    function updateOptionButtons() {
+      const rows = pollOptionsList.querySelectorAll('.option-row');
+      addOptionBtn.disabled = rows.length >= 6;
+      rows.forEach((row) => {
+        const btn = row.querySelector('button');
+        btn.disabled = rows.length <= 2;
+      });
+    }
+
+    addOptionBtn.addEventListener('click', () => addOptionRow(''));
+
+    function updateSessionDisplay() {
+      joinCodeEl.textContent = sessionCode;
+      const attendeePath = '/attendee.html?code=' + encodeURIComponent(sessionCode);
+      const fullUrl = window.location.origin + attendeePath;
+      attendeeUrlTextEl.textContent = window.location.host + '/attendee.html';
+      openAttendeeLink.href = attendeePath;
+      copyLinkBtn.dataset.url = fullUrl;
+      history.replaceState(null, '', '/speaker.html?code=' + encodeURIComponent(sessionCode));
+    }
+
+    async function createNewSession() {
+      clearGlobalError();
+      newSessionBtn.disabled = true;
+      try {
+        const res = await fetch('/api/sessions', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Failed to create session.');
+        }
+        sessionCode = data.code;
+        hostToken = data.hostToken;
+        activePollId = null;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ code: sessionCode, hostToken }));
+        updateSessionDisplay();
+        renderPollResults(null);
+        await refreshDashboard();
+      } catch (err) {
+        showGlobalError(err.message || 'Could not start a new session.');
+      } finally {
+        newSessionBtn.disabled = false;
+      }
+    }
+
+    function renderMeter(data) {
+      meterCard.classList.remove('level-green', 'level-amber', 'level-red');
+      meterCard.classList.add('level-' + data.level);
+
+      const levelLabels = {
+        green: 'Room Following',
+        amber: 'Some Confusion',
+        red: 'Room Is Lost'
+      };
+
+      meterBadge.textContent = levelLabels[data.level] || 'Room Following';
+      meterPercentEl.textContent = data.lostPercent + '%';
+      meterFillEl.style.width = data.lostPercent + '%';
+      meterProgressbar.setAttribute('aria-valuenow', String(data.lostPercent));
+      windowSecondsEl.textContent = String(data.windowSeconds);
+
+      statLostEl.textContent = String(data.lost);
+      statGotItEl.textContent = String(data.gotIt);
+      statTotalEl.textContent = String(data.total);
+
+      if (data.total === 0) {
+        meterEmptyEl.classList.remove('hidden');
+      } else {
+        meterEmptyEl.classList.add('hidden');
+      }
+    }
+
+    function renderPollResults(poll) {
+      if (!poll) {
+        pollTotalLabel.textContent = 'No active poll';
+        activePollContainer.innerHTML =
+          '<p class="muted" style="margin: 0;">Create a quick poll on the right to see live responses.</p>';
+        return;
+      }
+
+      activePollId = poll.id;
+      const totalVotes = poll.total || 0;
+      pollTotalLabel.textContent = totalVotes + (totalVotes === 1 ? ' vote' : ' votes');
+
+      const barsHtml = poll.options
+        .map((optionText, idx) => {
+          const count = poll.counts[idx] || 0;
+          const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+          return `
+            <div class="poll-bar-row">
+              <div class="poll-bar-meta">
+                <span>${escapeHtml(optionText)}</span>
+                <span>${count} (${pct}%)</span>
+              </div>
+              <div class="poll-bar-track">
+                <div class="poll-bar-fill" style="width: ${pct}%;"></div>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      activePollContainer.innerHTML = `
+        <h3 style="margin: 0 0 8px; font-size: 1.35rem;">${escapeHtml(poll.question)}</h3>
+        <div class="poll-bars">${barsHtml}</div>
+      `;
+    }
+
+    async function refreshDashboard() {
+      if (!sessionCode) return;
+      try {
+        const [meterRes, sessionRes] = await Promise.all([
+          fetch('/api/sessions/' + encodeURIComponent(sessionCode) + '/meter'),
+          fetch('/api/sessions/' + encodeURIComponent(sessionCode))
+        ]);
+
+        if (meterRes.status === 404 || sessionRes.status === 404) {
+          showGlobalError('This session no longer exists. Starting a fresh session or click "New Session".');
+          return;
+        }
+
+        const meterData = await meterRes.json();
+        const sessionData = await sessionRes.json();
+
+        if (!meterRes.ok) throw new Error(meterData.error || 'Failed to load meter.');
+        if (!sessionRes.ok) throw new Error(sessionData.error || 'Failed to load session.');
+
+        clearGlobalError();
+        renderMeter(meterData);
+        renderPollResults(sessionData.activePoll);
+      } catch (err) {
+        showGlobalError(err.message || 'Connection issue while refreshing live data.');
+      }
+    }
+
+    pollForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      pollErrorEl.classList.add('hidden');
+
+      const question = pollQuestionInput.value.trim();
+      const options = Array.from(pollOptionsList.querySelectorAll('.poll-option-input'))
+        .map((el) => el.value.trim())
+        .filter(Boolean);
+
+      if (!question) {
+        pollErrorEl.textContent = 'Please enter a poll question.';
+        pollErrorEl.classList.remove('hidden');
+        return;
+      }
+      if (options.length < 2) {
+        pollErrorEl.textContent = 'Please provide at least 2 non-empty options.';
+        pollErrorEl.classList.remove('hidden');
+        return;
+      }
+
+      launchPollBtn.disabled = true;
+      launchPollBtn.textContent = 'Launching...';
+
+      try {
+        const res = await fetch('/api/sessions/' + encodeURIComponent(sessionCode) + '/polls', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-host-token': hostToken || ''
+          },
+          body: JSON.stringify({ question, options })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Could not create poll.');
+        }
+
+        renderPollResults(data);
+        pollQuestionInput.value = '';
+        showTemporaryStatus('Poll launched to all attendees!');
+      } catch (err) {
+        pollErrorEl.textContent = err.message || 'Network error while creating poll.';
+        pollErrorEl.classList.remove('hidden');
+      } finally {
+        launchPollBtn.disabled = false;
+        launchPollBtn.textContent = 'Launch Poll';
+      }
+    });
+
+    copyLinkBtn.addEventListener('click', async () => {
+      const url = copyLinkBtn.dataset.url;
+      if (!url) return;
+      try {
+        await navigator.clipboard.writeText(url);
+        showTemporaryStatus('Attendee link copied: ' + url);
+      } catch {
+        showTemporaryStatus('Attendee link: ' + url);
+      }
+    });
+
+    newSessionBtn.addEventListener('click', () => createNewSession());
+
+    async function init() {
+      renderOptionInputs();
+
+      const params = new URLSearchParams(window.location.search);
+      const urlCode = (params.get('code') || '').trim().toUpperCase();
+      let saved = null;
+      try {
+        saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+      } catch {
+        saved = null;
+      }
+
+      // Reuse saved session if it matches URL (or no URL code specified) and still exists on server
+      const candidateCode = urlCode || (saved && saved.code) || '';
+      if (candidateCode && saved && saved.code === candidateCode && saved.hostToken) {
+        try {
+          const res = await fetch('/api/sessions/' + encodeURIComponent(candidateCode));
+          if (res.ok) {
+            sessionCode = candidateCode;
+            hostToken = saved.hostToken;
+            updateSessionDisplay();
+            await refreshDashboard();
+            pollTimer = setInterval(refreshDashboard, POLL_INTERVAL_MS);
+            return;
+          }
+        } catch {
+          // Fall through to creating a new session
+        }
+      }
+
+      await createNewSession();
+      pollTimer = setInterval(refreshDashboard, POLL_INTERVAL_MS);
+    }
+
+    init();
+  </script>
+</body>
+</html>
